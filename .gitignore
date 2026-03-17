@@ -228,3 +228,29 @@ __pycache__/
 wandb
 checkpoints
 data/physbench_augmented
+# Mac system files
+.DS_Store
+**/.DS_Store
+
+# Large data files — generate locally
+data/conceptnet_physical_index.json
+data/conceptnet-assertions-5.7.0.csv
+data/physbench_augmented/
+data/scienceqa_images/
+data/physbench_images/
+data/results/
+data/kg_cache/
+
+# Model checkpoints and weights
+checkpoints/
+wandb/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+
+# Scratch files
+temp*
+notes

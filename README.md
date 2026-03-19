@@ -300,9 +300,19 @@ Project path : /scratch/dmugajji/cse579
 ## Citation
 
 ```
-ScienceQA  : Lu et al. (2022) — "Learn to Explain: Multimodal Reasoning via Thought Chains for Science Question Answering"
-PhysBench  : Wang et al. (2024) — "PhysBench: Benchmarking and Enhancing VLMs for Physical World Understanding"
-ConceptNet : Speer et al. (2017) — "ConceptNet 5.5: An Open Multilingual Graph of General Knowledge"
-LoRA       : Hu et al. (2022) — "LoRA: Low-Rank Adaptation of Large Language Models"
-PaliGemma  : Google DeepMind (2024)
+ScienceQA  : Lu, Pan et al. (2022) — "Learn to Explain: Multimodal Reasoning via Thought Chains 
+for Science Question Answering" — NeurIPS 2022
+https://arxiv.org/abs/2209.09513
+PhysBench  : Chow, Wei et al. (2025) — "PhysBench: Benchmarking and Enhancing Vision-Language 
+Models for Physical World Understanding" — ICLR 2025
+https://arxiv.org/abs/2501.16411
+ConceptNet : Speer, Robyn, Joshua Chin, and Catherine Havasi (2017) — "ConceptNet 5.5: An Open 
+Multilingual Graph of General Knowledge" — AAAI 2017
+https://arxiv.org/abs/1612.03975
+LoRA       : Hu, Edward J. et al. (2022) — "LoRA: Low-Rank Adaptation of Large Language Models" 
+— ICLR 2022
+https://arxiv.org/abs/2106.09685
+PaliGemma  : Beyer, Lucas et al. (2024) — "PaliGemma: A versatile 3B VLM for transfer" 
+— Google DeepMind, arXiv 2024
+https://arxiv.org/abs/2407.07726
 ```

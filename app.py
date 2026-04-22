@@ -2,16 +2,16 @@
 # PURPOSE: Local web demo for KG-augmented physical world reasoning.
 # Run with: python app.py
 # Then open http://localhost:5000 in your browser.
-
+ 
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
+ 
 import base64
 import json
 from pathlib import Path
 from flask import Flask, request, jsonify, render_template_string
-
+ 
 from src.grounding import (
     extract_objects_from_question,
     build_augmented_prompt,
@@ -21,14 +21,78 @@ from src.grounding import (
     OBJECT_EXPANSIONS,
 )
 from src.knowledge_graph import build_physical_kg, get_facts_for_object, get_physics_rules
-
+ 
 app = Flask(__name__)
-
+ 
 UPLOAD_DIR = Path("data/demo_uploads")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
+ 
+# ── MODEL (optional — loaded only if checkpoint exists) ────────────────────────
+_model = None
+_processor = None
+_device = None
+ 
+def load_model_if_available():
+    """Load the fine-tuned model if checkpoint exists. Silent if not found."""
+    global _model, _processor, _device
+    checkpoint = Path("checkpoints/paligemma_lora/final")
+    if not checkpoint.exists():
+        print("  [Model] No checkpoint found — running in KG-only mode")
+        return False
+    try:
+        import torch
+        from src.model import load_inference_model
+        _device = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"  [Model] Loading checkpoint from {checkpoint} on {_device}...")
+        _model, _processor = load_inference_model(str(checkpoint), device=_device)
+        print("  [Model] Ready!")
+        return True
+    except Exception as e:
+        print(f"  [Model] Failed to load: {e} — running in KG-only mode")
+        return False
+ 
+def run_model_inference(prompt, image_b64):
+    """Run PaliGemma inference on the augmented prompt + image."""
+    if _model is None:
+        return None
+    try:
+        import torch
+        from PIL import Image
+        import io
+ 
+        # Decode image
+        if image_b64:
+            img_bytes = base64.b64decode(image_b64)
+            image = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        else:
+            # Blank white image if no image provided
+            image = Image.new("RGB", (448, 448), color=(255, 255, 255))
+ 
+        inputs = _processor(
+            text=prompt,
+            images=image,
+            return_tensors="pt"
+        ).to(_device)
+ 
+        with torch.no_grad():
+            output_ids = _model.generate(
+                **inputs,
+                max_new_tokens=200,
+                do_sample=False,
+                temperature=1.0,
+            )
+ 
+        # Decode only new tokens
+        input_len = inputs["input_ids"].shape[1]
+        new_tokens = output_ids[0][input_len:]
+        raw_output = _processor.decode(new_tokens, skip_special_tokens=True).strip()
+        return raw_output
+    except Exception as e:
+        print(f"  [Model] Inference error: {e}")
+        return None
+ 
 # ── HTML TEMPLATE ─────────────────────────────────────────────────────────────
-
+ 
 HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -37,7 +101,7 @@ HTML = """<!DOCTYPE html>
 <title>Physical World Reasoning — KG Demo</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-
+ 
   body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background: #0D1B2A;
@@ -45,7 +109,7 @@ HTML = """<!DOCTYPE html>
     min-height: 100vh;
     padding: 2rem;
   }
-
+ 
   .header {
     text-align: center;
     margin-bottom: 2rem;
@@ -60,7 +124,7 @@ HTML = """<!DOCTYPE html>
     color: #8A9BB0;
     font-size: 0.95rem;
   }
-
+ 
   .container {
     max-width: 900px;
     margin: 0 auto;
@@ -68,14 +132,14 @@ HTML = """<!DOCTYPE html>
     flex-direction: column;
     gap: 1.2rem;
   }
-
+ 
   .card {
     background: #152232;
     border: 1px solid #1E3448;
     border-radius: 12px;
     padding: 1.4rem;
   }
-
+ 
   .card label {
     display: block;
     font-size: 0.82rem;
@@ -85,7 +149,7 @@ HTML = """<!DOCTYPE html>
     letter-spacing: 0.05em;
     margin-bottom: 0.6rem;
   }
-
+ 
   /* Drop zone */
   .drop-zone {
     border: 2px dashed #1E3448;
@@ -136,7 +200,7 @@ HTML = """<!DOCTYPE html>
   .drop-zone.has-image .icon,
   .drop-zone.has-image .hint { display: none; }
   .drop-zone.has-image #preview { display: block; }
-
+ 
   /* Question input */
   .question-wrap {
     display: flex;
@@ -159,7 +223,7 @@ HTML = """<!DOCTYPE html>
   }
   textarea:focus { border-color: #1DB8A3; }
   textarea::placeholder { color: #3A5068; }
-
+ 
   button#submit {
     background: #1DB8A3;
     color: #0D1B2A;
@@ -176,10 +240,10 @@ HTML = """<!DOCTYPE html>
   button#submit:hover { background: #16A090; }
   button#submit:active { transform: scale(0.97); }
   button#submit:disabled { background: #1E3448; color: #3A5068; cursor: not-allowed; }
-
+ 
   /* Results */
   #results { display: none; }
-
+ 
   .task-badge {
     display: inline-block;
     background: #0F2A3A;
@@ -191,7 +255,7 @@ HTML = """<!DOCTYPE html>
     font-weight: 500;
     margin-bottom: 1rem;
   }
-
+ 
   .objects-row {
     display: flex;
     flex-wrap: wrap;
@@ -210,7 +274,7 @@ HTML = """<!DOCTYPE html>
     border: 1px solid #1DB8A3;
     color: #1DB8A3;
   }
-
+ 
   .section-title {
     font-size: 0.78rem;
     font-weight: 600;
@@ -221,7 +285,7 @@ HTML = """<!DOCTYPE html>
     padding-bottom: 0.4rem;
     border-bottom: 1px solid #1E3448;
   }
-
+ 
   .facts-list {
     list-style: none;
     display: flex;
@@ -250,7 +314,7 @@ HTML = """<!DOCTYPE html>
     font-style: italic;
   }
   .facts-list.empty li::before { color: #1E3448; }
-
+ 
   .rules-list {
     list-style: none;
     display: flex;
@@ -269,7 +333,7 @@ HTML = """<!DOCTYPE html>
     border-radius: 6px;
     border-left: 3px solid #F5A623;
   }
-
+ 
   .prompt-box {
     background: #0D1B2A;
     border: 1px solid #1E3448;
@@ -286,7 +350,7 @@ HTML = """<!DOCTYPE html>
   .prompt-box .kw { color: #1DB8A3; font-weight: 600; }
   .prompt-box .val { color: #E8EDF2; }
   .prompt-box .rule { color: #F5C842; }
-
+ 
   .toggle-prompt {
     background: none;
     border: 1px solid #1E3448;
@@ -299,7 +363,7 @@ HTML = """<!DOCTYPE html>
     transition: border-color 0.2s, color 0.2s;
   }
   .toggle-prompt:hover { border-color: #1DB8A3; color: #1DB8A3; }
-
+ 
   .spinner {
     display: none;
     width: 20px; height: 20px;
@@ -310,7 +374,7 @@ HTML = """<!DOCTYPE html>
     margin: 0 auto;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-
+ 
   .error-box {
     background: #1A0808;
     border: 1px solid #7B2020;
@@ -320,7 +384,7 @@ HTML = """<!DOCTYPE html>
     font-size: 0.9rem;
     display: none;
   }
-
+ 
   .stats-row {
     display: flex;
     gap: 1rem;
@@ -340,14 +404,14 @@ HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-
+ 
 <div class="header">
   <h1>Physical World Reasoning</h1>
-  <p>Knowledge Graph Augmentation Demo &mdash; CSE 579 - Group 17</p>
+  <p>Knowledge Graph Augmentation Demo &mdash; CSE 579 &middot; ASU</p>
 </div>
-
+ 
 <div class="container">
-
+ 
   <!-- Image upload -->
   <div class="card">
     <label>Image (optional)</label>
@@ -358,59 +422,86 @@ HTML = """<!DOCTYPE html>
       <img id="preview" alt="preview">
     </div>
   </div>
-
+ 
   <!-- Question -->
   <div class="card">
     <label>Question</label>
     <div class="question-wrap">
-      <textarea id="question" placeholder="Ask a physical world reasoning question&#10"></textarea>
+      <textarea id="question" placeholder="Ask a physical world reasoning question&#10;e.g. The sun is behind a tree — where does the shadow fall?"></textarea>
       <button id="submit" onclick="submit()">Ask</button>
     </div>
   </div>
-
+ 
   <div class="spinner" id="spinner"></div>
   <div class="error-box" id="errorBox"></div>
-
+ 
   <!-- Results -->
   <div id="results">
-
+ 
     <div class="card">
       <div id="taskBadge" class="task-badge"></div>
-
+ 
       <div class="stats-row">
         <div class="stat"><div class="num" id="statObjects">0</div><div class="lbl">objects detected</div></div>
         <div class="stat"><div class="num" id="statFacts">0</div><div class="lbl">facts retrieved</div></div>
         <div class="stat"><div class="num" id="statRules">0</div><div class="lbl">physics rules</div></div>
       </div>
-
+ 
       <div class="section-title">Objects detected from question</div>
       <div class="objects-row" id="objectsRow"></div>
-
+ 
       <div class="section-title">Retrieved physical knowledge (from ConceptNet)</div>
       <ul class="facts-list" id="factsList"></ul>
-
+ 
       <div class="section-title">Relevant physics rules</div>
       <ul class="rules-list" id="rulesList"></ul>
-
+ 
       <button class="toggle-prompt" onclick="togglePrompt()">Show full augmented prompt</button>
       <div id="promptWrap" style="display:none; margin-top:0.8rem;">
         <div class="section-title">Full augmented prompt (sent to the model)</div>
         <div class="prompt-box" id="promptBox"></div>
       </div>
+ 
+      <div id="modelOutputWrap" style="display:none; margin-top:1rem;">
+        <div class="section-title">Model answer (PaliGemma + LoRA)</div>
+        <div style="background:#050D15;border:1px solid #1DB8A3;border-radius:8px;padding:1rem;margin-top:0.5rem;">
+          <div style="margin-bottom:0.5rem;">
+            <span style="color:#1DB8A3;font-weight:600;font-size:0.9rem;">PREDICTION: </span>
+            <span id="modelPrediction" style="color:#fff;font-size:0.9rem;"></span>
+          </div>
+          <div style="margin-bottom:0.5rem;">
+            <span style="color:#1DB8A3;font-weight:600;font-size:0.9rem;">CONFIDENCE: </span>
+            <span id="modelConfidence" style="color:#fff;font-size:0.9rem;"></span>
+          </div>
+          <div>
+            <span style="color:#1DB8A3;font-weight:600;font-size:0.9rem;">REASONING: </span>
+            <span id="modelReasoning" style="color:#D6E0EA;font-size:0.9rem;"></span>
+          </div>
+        </div>
+      </div>
+ 
+      <div id="modelUnavailWrap" style="display:none; margin-top:1rem;">
+        <div style="background:#0D1B2A;border:1px solid #1E3448;border-radius:8px;padding:0.75rem 1rem;">
+          <span style="color:#8A9BB0;font-size:0.88rem;">
+            Model inference not available — no trained checkpoint found. 
+            Run KG-only mode or load a checkpoint to get predictions.
+          </span>
+        </div>
+      </div>
     </div>
-
+ 
   </div>
-
+ 
 </div>
-
+ 
 <script>
 let imageB64 = null;
-
+ 
 // Drag and drop
 const dz = document.getElementById('dropZone');
 const fi = document.getElementById('fileInput');
 const preview = document.getElementById('preview');
-
+ 
 dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag-over'); });
 dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
 dz.addEventListener('drop', e => {
@@ -420,7 +511,7 @@ dz.addEventListener('drop', e => {
   if (file) handleFile(file);
 });
 fi.addEventListener('change', () => { if (fi.files[0]) handleFile(fi.files[0]); });
-
+ 
 function handleFile(file) {
   const reader = new FileReader();
   reader.onload = e => {
@@ -430,20 +521,20 @@ function handleFile(file) {
   };
   reader.readAsDataURL(file);
 }
-
+ 
 function togglePrompt() {
   const w = document.getElementById('promptWrap');
   w.style.display = w.style.display === 'none' ? 'block' : 'none';
 }
-
+ 
 async function submit() {
   const q = document.getElementById('question').value.trim();
   if (!q) { showError('Please enter a question.'); return; }
-
+ 
   setLoading(true);
   hideError();
   document.getElementById('results').style.display = 'none';
-
+ 
   try {
     const res = await fetch('/api/ask', {
       method: 'POST',
@@ -459,16 +550,16 @@ async function submit() {
     setLoading(false);
   }
 }
-
+ 
 function renderResults(data) {
   // Task badge
   document.getElementById('taskBadge').textContent = data.task_type;
-
+ 
   // Stats
   document.getElementById('statObjects').textContent = data.objects.length;
   document.getElementById('statFacts').textContent = data.facts.length;
   document.getElementById('statRules').textContent = data.rules.length;
-
+ 
   // Objects
   const objRow = document.getElementById('objectsRow');
   objRow.innerHTML = '';
@@ -482,7 +573,7 @@ function renderResults(data) {
       objRow.appendChild(chip);
     });
   }
-
+ 
   // Facts
   const fl = document.getElementById('factsList');
   fl.innerHTML = '';
@@ -497,7 +588,7 @@ function renderResults(data) {
       fl.appendChild(li);
     });
   }
-
+ 
   // Rules
   const rl = document.getElementById('rulesList');
   rl.innerHTML = '';
@@ -510,23 +601,38 @@ function renderResults(data) {
   } else {
     rl.innerHTML = '<li style="color:#3A5068;font-style:italic;background:#0D1B2A;border-left:3px solid #1E3448">No specific physics rules matched</li>';
   }
-
+ 
   // Prompt
   const pb = document.getElementById('promptBox');
   pb.innerHTML = data.prompt
     .replace(/\[([A-Z ]+)\]:/g, '<span class="kw">[$1]:</span>')
     .replace(/(\* .+)/g, '<span class="rule">$1</span>');
-
+ 
+  // Model output
+  if (data.model_available && data.model_output) {
+    document.getElementById('modelPrediction').textContent = data.prediction || '—';
+    document.getElementById('modelConfidence').textContent = data.confidence !== null ? data.confidence : '—';
+    document.getElementById('modelReasoning').textContent = data.reasoning || data.model_output;
+    document.getElementById('modelOutputWrap').style.display = 'block';
+    document.getElementById('modelUnavailWrap').style.display = 'none';
+  } else if (!data.model_available) {
+    document.getElementById('modelOutputWrap').style.display = 'none';
+    document.getElementById('modelUnavailWrap').style.display = 'block';
+  } else {
+    document.getElementById('modelOutputWrap').style.display = 'none';
+    document.getElementById('modelUnavailWrap').style.display = 'none';
+  }
+ 
   document.getElementById('results').style.display = 'block';
   document.getElementById('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
-
+ 
 function setLoading(on) {
   document.getElementById('spinner').style.display = on ? 'block' : 'none';
   document.getElementById('submit').disabled = on;
   document.getElementById('submit').textContent = on ? 'Thinking...' : 'Ask';
 }
-
+ 
 function showError(msg) {
   const b = document.getElementById('errorBox');
   b.textContent = msg;
@@ -535,7 +641,7 @@ function showError(msg) {
 function hideError() {
   document.getElementById('errorBox').style.display = 'none';
 }
-
+ 
 // Submit on Ctrl+Enter
 document.getElementById('question').addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit();
@@ -543,28 +649,28 @@ document.getElementById('question').addEventListener('keydown', e => {
 </script>
 </body>
 </html>"""
-
-
+ 
+ 
 # ── API ENDPOINT ──────────────────────────────────────────────────────────────
-
+ 
 @app.route("/")
 def index():
     return render_template_string(HTML)
-
-
+ 
+ 
 @app.route("/api/ask", methods=["POST"])
 def ask():
     data     = request.json
     question = data.get("question", "").strip()
     image_b64 = data.get("image_b64")  # not used yet — KG works without image
-
+ 
     if not question:
         return jsonify({"error": "No question provided"}), 400
-
+ 
     try:
         # Step 1: Extract objects
         original_objects = extract_objects_from_question(question)
-
+ 
         # Step 2: Expand objects
         expanded = []
         for obj in original_objects:
@@ -572,7 +678,7 @@ def ask():
             expanded.extend(OBJECT_EXPANSIONS.get(obj, []))
         seen = set()
         expanded_objects = [o for o in expanded if not (o in seen or seen.add(o))]
-
+ 
         # Step 3: Build KG and get facts
         if expanded_objects:
             from src.knowledge_graph import build_physical_kg, get_facts_for_object
@@ -583,14 +689,14 @@ def ask():
                 all_facts.extend(facts[:5])
         else:
             all_facts = []
-
+ 
         # Step 4: Denoise + filter
         all_facts = remove_noisy_facts(all_facts)
         relevant_facts = filter_relevant_facts(all_facts, question)
-
+ 
         # Step 5: Get physics rules
         rules = get_physics_rules(original_objects)
-
+ 
         # Step 6: Detect task type
         q_lower = question.lower()
         if any(w in q_lower for w in ["property", "material", "made", "texture", "hardest"]):
@@ -603,14 +709,14 @@ def ask():
             task_type = "spatial and physical scene understanding"
         else:
             task_type = "physical world reasoning"
-
+ 
         # Step 7: Build full prompt
         prompt = build_augmented_prompt(
             question=question,
             choices={},
             objects=None,
         )
-
+ 
         # Clean up facts for display
         def clean_fact(f):
             f = (f
@@ -624,7 +730,21 @@ def ask():
                 .replace("ReceivesAction", "can receive the action:")
             )
             return f.split("(confidence")[0].strip()
-
+ 
+        # Step 8: Run model inference if available
+        model_output = None
+        prediction = None
+        confidence = None
+        reasoning = None
+        if _model is not None and image_b64:
+            model_output = run_model_inference(prompt, image_b64)
+            if model_output:
+                from src.output_parser import parse_output
+                parsed = parse_output(model_output)
+                prediction = parsed.get("prediction")
+                confidence = parsed.get("confidence")
+                reasoning  = parsed.get("reasoning")
+ 
         return jsonify({
             "task_type":         task_type,
             "original_objects":  original_objects,
@@ -633,26 +753,38 @@ def ask():
             "facts":             [clean_fact(f) for f in relevant_facts],
             "rules":             rules,
             "prompt":            prompt,
+            "model_available":   _model is not None,
+            "model_output":      model_output,
+            "prediction":        prediction,
+            "confidence":        confidence,
+            "reasoning":         reasoning,
         })
-
+ 
     except Exception as e:
         import traceback
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
-
-
+ 
+ 
 # ── MAIN ──────────────────────────────────────────────────────────────────────
-
+ 
 if __name__ == "__main__":
     print("\n" + "="*55)
     print("  Physical World Reasoning — KG Demo")
     print("  Open http://localhost:5000 in your browser")
     print("  Press Ctrl+C to stop")
     print("="*55 + "\n")
-
+ 
     # Pre-load the similarity model so first request is fast
     print("  Loading sentence similarity model...")
     get_similarity_model()
+ 
+    # Try to load the fine-tuned model if checkpoint exists
+    model_loaded = load_model_if_available()
+    if model_loaded:
+        print("  Model inference: ENABLED")
+    else:
+        print("  Model inference: DISABLED (KG-only mode)")
     print("  Ready!\n")
-
+ 
     app.run(debug=False, host="0.0.0.0", port=5000)

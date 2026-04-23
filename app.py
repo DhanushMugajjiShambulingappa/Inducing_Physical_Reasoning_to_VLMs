@@ -49,7 +49,7 @@ def load_model_if_available():
         return False
 
 def run_model_inference(prompt, image_b64):
-    """Run PaliGemma inference on the augmented prompt + image."""
+    """Run PaliGemma inference — used ONLY for image description (vision task)."""
     if _model is None:
         return None
     try:
@@ -57,12 +57,10 @@ def run_model_inference(prompt, image_b64):
         from PIL import Image
         import io
 
-        # Decode image
         if image_b64:
             img_bytes = base64.b64decode(image_b64)
             image = Image.open(io.BytesIO(img_bytes)).convert("RGB")
         else:
-            # Blank white image if no image provided
             image = Image.new("RGB", (448, 448), color=(255, 255, 255))
 
         inputs = _processor(
@@ -74,18 +72,46 @@ def run_model_inference(prompt, image_b64):
         with torch.no_grad():
             output_ids = _model.generate(
                 **inputs,
-                max_new_tokens=200,
+                max_new_tokens=100,
                 do_sample=False,
-                temperature=1.0,
             )
 
-        # Decode only new tokens
         input_len = inputs["input_ids"].shape[1]
         new_tokens = output_ids[0][input_len:]
         raw_output = _processor.decode(new_tokens, skip_special_tokens=True).strip()
         return raw_output
     except Exception as e:
         print(f"  [Model] Inference error: {e}")
+        return None
+
+
+def groq_inference(system_prompt, user_prompt):
+    """Use Groq LLaMA 3.3 70B for reasoning and explanation generation."""
+    import requests, os
+    api_key = os.environ.get("GROQ_API_KEY", "")
+    if not api_key:
+        return None
+    try:
+        r = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": "llama-3.3-70b-versatile",
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 200,
+                "temperature": 0.3,
+            },
+            timeout=15
+        )
+        return r.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        print(f"  [Groq] Error: {e}")
         return None
 
 def describe_image(image_b64):
@@ -777,12 +803,19 @@ def ask():
             )
             return f.split("(confidence")[0].strip()
 
-        # Step 1: Baseline — model answers with image + question only, no KG
+        # Step 1: PaliGemma describes the image (vision grounding)
         baseline_output = None
         image_description = None
         if _model is not None and image_b64:
-            baseline_prompt = f"Question: {question}\nGive a detailed answer explaining the physical reasoning:"
-            baseline_output = run_model_inference(baseline_prompt, image_b64)
+            desc_prompt = "Describe the physical objects in this image. List their materials and properties."
+            image_description = run_model_inference(desc_prompt, image_b64)
+            print(f"  [Vision] Image description: {image_description}")
+
+        # Step 1b: Baseline — Groq answers with image description + question, no KG
+        if image_description:
+            baseline_system = "You are a physical world reasoning assistant. Answer questions about physical objects based on what you can see. Be concise but explain your reasoning in 2-3 sentences."
+            baseline_user = f"Image shows: {image_description}\n\nQuestion: {question}"
+            baseline_output = groq_inference(baseline_system, baseline_user)
 
         # Step 2: Visual grounding — PaliGemma describes the image
         # Extract objects from BOTH image description AND question text
@@ -844,19 +877,25 @@ def ask():
         else:
             task_type = "physical world reasoning"
 
-        # Step 9: Build KG-augmented prompt and run inference
+        # Step 9: KG-augmented answer — Groq with image description + KG facts
         kg_output = None
-        if _model is not None and image_b64:
+        if image_description:
+            kg_system = "You are a physical world reasoning assistant with access to a knowledge graph. Use the provided physical facts to give a detailed, grounded explanation. Be specific about WHY things behave the way they do physically. Answer in 2-3 sentences."
             if relevant_facts:
-                facts_str = "\n".join([f"- {clean_fact(f)}" for f in relevant_facts[:5]])
-                rules_str = "\n".join([f"- {r}" for r in rules[:2]])
-                kg_prompt = f"Physical facts about objects in this image:\n{facts_str}\n"
-                if rules_str:
-                    kg_prompt += f"Physics rules:\n{rules_str}\n"
-                kg_prompt += f"\nQuestion: {question}\nUsing the physical facts above, give a detailed explanation:"
+                facts_str = "\n".join([f"- {clean_fact(f)}" for f in relevant_facts[:6]])
+                rules_str = "\n".join([f"- {r}" for r in rules[:3]])
+                kg_user = f"Image shows: {image_description}\n\nKnowledge Graph Facts:\n{facts_str}\n\nPhysics Rules:\n{rules_str}\n\nQuestion: {question}\n\nUsing the knowledge graph facts above, explain your reasoning:"
             else:
-                kg_prompt = f"Question: {question}\nGive a detailed answer explaining the physical reasoning:"
-            kg_output = run_model_inference(kg_prompt, image_b64)
+                kg_user = f"Image shows: {image_description}\n\nQuestion: {question}"
+            kg_output = groq_inference(kg_system, kg_user)
+        elif not image_b64:
+            # No image — still show KG facts grounded answer from question text
+            if relevant_facts:
+                facts_str = "\n".join([f"- {clean_fact(f)}" for f in relevant_facts[:6]])
+                rules_str = "\n".join([f"- {r}" for r in rules[:3]])
+                kg_system = "You are a physical world reasoning assistant with access to a knowledge graph. Use the provided physical facts to give a grounded explanation in 2-3 sentences."
+                kg_user = f"Knowledge Graph Facts:\n{facts_str}\n\nPhysics Rules:\n{rules_str}\n\nQuestion: {question}"
+                kg_output = groq_inference(kg_system, kg_user)
 
         # Step 10: Build display prompt
         prompt = build_augmented_prompt(

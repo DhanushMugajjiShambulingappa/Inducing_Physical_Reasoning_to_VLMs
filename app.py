@@ -44,7 +44,8 @@ def load_model_if_available():
         from src.model import load_inference_model
         _device = "cuda" if torch.cuda.is_available() else "cpu"
         print(f"  [Model] Loading checkpoint from {checkpoint} on {_device}...")
-        _model, _processor = load_inference_model(str(checkpoint), device=_device)
+        _model, _processor = load_inference_model(str(checkpoint))
+        _model = _model.to(_device)
         print("  [Model] Ready!")
         return True
     except Exception as e:

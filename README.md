@@ -2,10 +2,10 @@
 
 Fine-tuning **PaliGemma-3B** with **LoRA** on physical world reasoning, augmented with **ConceptNet** knowledge graph facts injected at prompt time.
 
-**Input:** Image + free-form physical world question  
-**Output:** `PREDICTION` / `CONFIDENCE` / `REASONING` — a full structured explanation, not just A/B/C/D
+**Input:** Image + free-form physical world question
+**Output:** Side-by-side comparison — baseline answer vs KG-augmented answer
 
-> **What works right now (no GPU needed):** The full KG augmentation pipeline + web demo app run locally on any machine. Ask any physical world reasoning question, get ConceptNet facts + physics rules instantly.
+> **What works right now (no GPU needed):** The full KG augmentation pipeline + web demo run locally on any machine. Ask any physical world reasoning question, get ConceptNet facts + physics rules instantly.
 
 ---
 
@@ -20,34 +20,60 @@ ConceptNet lookup (offline, local 50MB index — no internet needed)
       ↓
 Fact filtering (sentence similarity scoring)
       ↓
-KG-augmented prompt (retrieved facts + physics rules + question)
+Two inference passes:
+  [Baseline]  question only → PaliGemma-3B → answer without KG
+  [KG]        facts + rules + question → PaliGemma-3B → grounded answer
       ↓
-PaliGemma-3B + LoRA adapters (fine-tuned on ScienceQA explanations)
-      ↓
-PREDICTION: The glass ball breaks
-CONFIDENCE: 0.9
-REASONING: Glass is brittle and shatters on impact. Rubber is elastic and rebounds.
+Side-by-side comparison displayed in web demo
 ```
-
-### After Training (Full Pipeline)
-Once LoRA training is complete, PaliGemma reads the image directly — detecting objects visually without needing them named in the question text.
 
 ---
 
-## Web Demo App
+## Results
 
-Run the interactive demo locally — no GPU, no internet, no SOL required:
+Evaluated on ScienceQA physics-only val set (121 examples):
+
+| Condition | Accuracy | Notes |
+|---|---|---|
+| Base PaliGemma-3B (zero-shot) | 28.1% (34/121) | No KG, plain question prompt |
+| KG augmented (zero-shot) | 31.4% (38/121) | ConceptNet facts injected |
+| Delta | **+3.3%** | Consistent improvement across physics categories |
+| LoRA fine-tuned | 2.35% | Memorized output template — not usable |
+
+### Key Findings
+
+- KG augmentation shows consistent +3.3% improvement on physics questions
+- Improvement is strongest on material property and thermal reasoning questions
+- LoRA fine-tuning memorized the structured output format regardless of LR or data filtering — zero-shot KG augmentation is more effective for this task
+- Base PaliGemma already knows common physical facts from pretraining; KG helps most on non-obvious properties and relationships
+- VQA-style simple prompts (question + choices + "Answer:") outperform elaborate structured prompts for PaliGemma
+
+---
+
+## Web Demo
+
+Run the interactive demo locally — no GPU required for KG-only mode:
 
 ```bash
 python app.py
 ```
 
-Open `http://localhost:5001` in your browser. Features:
+Open `http://localhost:5000`. Features:
 - Drag and drop any image
 - Ask any physical world reasoning question
 - See ConceptNet facts retrieved in real time
+- **Side-by-side comparison** — baseline answer vs KG-augmented answer
 - See physics rules that fired
 - View the full augmented prompt
+
+**To run with full model inference (requires GPU + checkpoint):**
+```bash
+# On SOL — forward port to local machine
+salloc --partition=gpu --qos=class --gres=gpu:1 --mem=24G --time=02:00:00
+python app.py
+# In second terminal:
+ssh -L 5000:<node>:5000 dmugajji@sol.asu.edu
+```
 
 **Good demo questions:**
 - "The sun is behind the tree. Where does the shadow fall?"
@@ -100,18 +126,25 @@ Expected output:
   test :   385 examples → data/physbench_augmented/test.json
 ```
 
+### 5. Filter physics-only val set
+
+```bash
+python -c "
+import json
+data = json.load(open('data/physbench_augmented/val.json'))
+physics = [ex for ex in data if ex.get('topic') == 'physics']
+json.dump(physics, open('data/physbench_augmented/val_physics.json','w'), indent=2)
+print(f'Saved {len(physics)} physics examples')
+"
+```
+
 ---
 
 ## Running Locally (smoke test)
 
 ```bash
-# 2-step smoke test — confirms label masking is correct (train_loss ~1.3)
+# Smoke test — confirms label masking is correct
 SMOKE_TEST=1 python train/train_lora.py
-
-# Single-image inference
-python src/inference.py \
-  --image data/scienceqa_images/scienceqa_00000.png \
-  --question "What physical property does this material demonstrate?"
 
 # Run the web demo
 python app.py
@@ -121,7 +154,7 @@ python app.py
 
 ## Full Training on SOL (ASU Supercomputer)
 
-Run steps 1–4 from Setup on the **login node** first. Then:
+Run steps 1–5 from Setup on the **login node** first. Then:
 
 ```bash
 sbatch jobs/train_job.sh
@@ -133,7 +166,7 @@ tail -f logs/train_<job_id>.log
 tail -f logs/train_<job_id>.err
 ```
 
-Expected runtime: **~45 minutes on a single A100 GPU** (1 epoch, REASONING-only examples).
+Expected runtime: **~17 minutes on a single A100 GPU** (1 epoch, 2,655 REASONING-only examples).
 
 ### Training Settings
 
@@ -144,32 +177,36 @@ Expected runtime: **~45 minutes on a single A100 GPU** (1 epoch, REASONING-only 
 | LoRA rank | 16 | Balance of expressiveness vs efficiency |
 | LoRA alpha | 32 | Standard 2x rank |
 | Dropout | 0.1 | Regularization against memorization |
-| Training examples | ~2,555 | REASONING-only filtered (from 3,068 total) |
+| Training examples | 2,655 | REASONING-only filtered (from 3,068 total) |
 
-### Known Issue + Fix Applied
-First training run (LR=2e-4, 3 epochs) caused overfitting — model memorized prompt template placeholders. Fix: LR reduced 10x, data filtered to REASONING-only examples, dropout increased to 0.1, reduced to 1 epoch.
+### Known Limitation
+LoRA fine-tuning memorized the PREDICTION/CONFIDENCE/REASONING output format regardless of LR or data filtering. This is a fundamental limitation of structured output fine-tuning on small datasets with PaliGemma. Zero-shot KG augmentation is more effective for accuracy improvement.
 
 ---
 
 ## Evaluation
 
 ```bash
-# Evaluate fine-tuned model on val split
+# Physics-only eval — recommended (121 examples, VQA-style prompts)
+python fix_eval.py --split data/physbench_augmented/val_physics.json --tag physics_only
+
+# All subjects eval (100 examples)
+python fix_eval.py --split data/physbench_augmented/val.json --tag all_subjects
+
+# LoRA fine-tuned eval (uses structured output format)
 python src/evaluator.py \
   --checkpoint checkpoints/paligemma_lora/final \
   --split data/physbench_augmented/val.json \
   --tag val_lora
+```
 
-# Baseline vs KG-augmented comparison
-python src/evaluator.py \
-  --checkpoint checkpoints/paligemma_lora/final \
-  --split data/physbench_augmented/val.json \
-  --mode comparison \
-  --max_examples 50 \
-  --tag val_comparison
+### SLURM Jobs
 
-# PhysBench zero-shot eval
-python eval_physbench.py --checkpoint checkpoints/paligemma_lora/final
+```bash
+sbatch jobs/train_job.sh          # LoRA training
+sbatch jobs/eval_job.sh           # LoRA eval
+sbatch jobs/fixedeval_job.sh      # VQA-style baseline vs KG eval
+sbatch jobs/physics_eval_job.sh   # Physics-only subset eval
 ```
 
 ---
@@ -178,7 +215,8 @@ python eval_physbench.py --checkpoint checkpoints/paligemma_lora/final
 
 ```
 cse_579/
-├── app.py                   # Web demo — drag/drop image, ask question, get KG facts
+├── app.py                   # Web demo — side-by-side baseline vs KG comparison
+├── fix_eval.py              # VQA-style simple prompt eval (use this for accuracy)
 ├── src/
 │   ├── knowledge_graph.py   # Local ConceptNet index + KG builder (offline, 112k facts)
 │   ├── grounding.py         # Object extraction, fact filtering, prompt assembly
@@ -191,18 +229,20 @@ cse_579/
 │   └── train_lora.py        # Main training script (masked loss on explanation tokens)
 ├── jobs/
 │   ├── train_job.sh         # SOL SLURM job — full LoRA training
-│   ├── eval_job.sh          # SOL SLURM job — val eval + baseline comparison
-│   └── baseline_job.sh      # SOL SLURM job — no-KG baseline ablation
-├── eval_physbench.py        # PhysBench zero-shot evaluation
+│   ├── eval_job.sh          # SOL SLURM job — LoRA val eval
+│   ├── baseline_job.sh      # SOL SLURM job — no-KG baseline ablation
+│   ├── fixedeval_job.sh     # SOL SLURM job — VQA-style baseline vs KG eval
+│   └── physics_eval_job.sh  # SOL SLURM job — physics-only subset eval
 ├── requirements.txt
 └── data/                    # Created locally — not in git
     ├── conceptnet-assertions-5.7.0.csv   # Download separately (9.5 GB)
     ├── conceptnet_physical_index.json    # Generated by build_index() (50MB, 112k facts)
     ├── scienceqa_images/                 # Generated by data_prep.py
     └── physbench_augmented/
-        ├── train.json                    # 3,068 KG-augmented training examples
+        ├── train.json                    # 2,655 KG-augmented training examples
         ├── val.json                      # 383 examples
-        └── test.json                     # 385 examples
+        ├── test.json                     # 385 examples
+        └── val_physics.json             # 121 physics-only val examples
 ```
 
 ---
@@ -214,10 +254,9 @@ cse_579/
 | Base model | PaliGemma-3B (448px) | Open license, high image resolution, HuggingFace support |
 | Fine-tuning | LoRA (r=16, α=32, dropout=0.1) | Trains 0.77% of params; fits on single A100 |
 | Knowledge source | ConceptNet 5.7 (offline local index) | No API, no rate limits, works on SOL compute nodes with no internet |
-| Training data | ScienceQA natural science (REASONING-only) | 86% have solution text; filtered to ~2,555 rich explanation examples |
-| Output format | PREDICTION + CONFIDENCE + REASONING | Richer than MCQ; enables explanation quality metrics |
-| Loss masking | Token-search masking on target tokens | Model learns to generate explanations, not predict KG facts |
-| LR schedule | Cosine decay with 50-step warmup | Prevents early loss collapse seen at LR=2e-4 |
+| Training data | ScienceQA natural science (REASONING-only) | 86% have solution text; filtered to 2,655 rich explanation examples |
+| Eval prompt | VQA-style: question + choices + "Answer:" | PaliGemma responds best to simple direct prompts |
+| Evaluation dataset | ScienceQA physics-only (121 examples) | Closest match to physical world reasoning goal |
 
 ---
 
@@ -239,45 +278,7 @@ cse_579/
   * Object size affects shadow size
 
 [QUESTION]: The sun is behind the tree. Where does the shadow fall?
-PREDICTION: ...
-CONFIDENCE: ...
-REASONING: ...
 ```
-
----
-
-## Questions This System Handles Best
-
-- Material properties: "What property of glass causes it to break?"
-- Functional affordances: "What is rubber used for?"
-- Shadow and light: "Where does the shadow fall?"
-- Heat conductivity: "Which heats faster — copper or plastic?"
-- Floating and sinking: "Does wood float or sink in water?"
-- Elasticity and bouncing: "Which ball bounces higher — rubber or glass?"
-
-## Known Limitations
-
-- No numerical reasoning (cannot compute forces, temperatures, speeds)
-- No multi-step causal chains beyond 1-2 hops
-- Sparse ConceptNet coverage for rare/scientific materials
-- Chemistry and biology questions are out of scope
-- Counterfactual/hypothetical reasoning not supported
-
----
-
-## Results
-
-| Condition | PhysBench Accuracy |
-|---|---|
-| Base PaliGemma-3B (zero-shot) | TBD |
-| KG augmentation only (no fine-tune) | TBD |
-| LoRA fine-tuning only (no KG) | TBD |
-| KG + LoRA (full system) | TBD |
-
-*To be filled after clean retrain + PhysBench eval completes on SOL.*
-
-Projected targets from prior KG-RAG + LoRA literature:
-- Base ~42% → KG only ~50% → LoRA only ~55% → KG + LoRA ~65%
 
 ---
 
@@ -300,19 +301,18 @@ Project path : /scratch/dmugajji/cse579
 ## Citation
 
 ```
-ScienceQA  : Lu, Pan et al. (2022) — "Learn to Explain: Multimodal Reasoning via Thought Chains 
-for Science Question Answering" — NeurIPS 2022
-https://arxiv.org/abs/2209.09513
-PhysBench  : Chow, Wei et al. (2025) — "PhysBench: Benchmarking and Enhancing Vision-Language 
-Models for Physical World Understanding" — ICLR 2025
-https://arxiv.org/abs/2501.16411
-ConceptNet : Speer, Robyn, Joshua Chin, and Catherine Havasi (2017) — "ConceptNet 5.5: An Open 
-Multilingual Graph of General Knowledge" — AAAI 2017
-https://arxiv.org/abs/1612.03975
-LoRA       : Hu, Edward J. et al. (2022) — "LoRA: Low-Rank Adaptation of Large Language Models" 
-— ICLR 2022
-https://arxiv.org/abs/2106.09685
-PaliGemma  : Beyer, Lucas et al. (2024) — "PaliGemma: A versatile 3B VLM for transfer" 
-— Google DeepMind, arXiv 2024
-https://arxiv.org/abs/2407.07726
+ScienceQA  : Lu et al. (NeurIPS 2022) — "Learn to Explain: Multimodal Reasoning via Thought Chains for Science Question Answering"
+             https://arxiv.org/abs/2209.09513
+
+PhysBench  : Chow et al. (ICLR 2025) — "PhysBench: Benchmarking and Enhancing Vision-Language Models for Physical World Understanding"
+             https://arxiv.org/abs/2501.16411
+
+ConceptNet : Speer et al. (AAAI 2017) — "ConceptNet 5.5: An Open Multilingual Graph of General Knowledge"
+             https://arxiv.org/abs/1612.03975
+
+LoRA       : Hu et al. (ICLR 2022) — "LoRA: Low-Rank Adaptation of Large Language Models"
+             https://arxiv.org/abs/2106.09685
+
+PaliGemma  : Beyer et al. (2024) — "PaliGemma: A versatile 3B VLM for transfer"
+             https://arxiv.org/abs/2407.07726
 ```

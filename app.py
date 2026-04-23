@@ -33,18 +33,14 @@ _processor = None
 _device = None
 
 def load_model_if_available():
-    """Load the fine-tuned model if checkpoint exists. Silent if not found."""
+    """Load base PaliGemma model for inference."""
     global _model, _processor, _device
-    checkpoint = Path("checkpoints/paligemma_lora/final")
-    if not checkpoint.exists():
-        print("  [Model] No checkpoint found — running in KG-only mode")
-        return False
     try:
         import torch
-        from src.model import load_inference_model
+        from src.model import load_base_model
         _device = "cuda" if torch.cuda.is_available() else "cpu"
-        print(f"  [Model] Loading checkpoint from {checkpoint} on {_device}...")
-        _model, _processor = load_inference_model(str(checkpoint))
+        print(f"  [Model] Loading base PaliGemma on {_device}...")
+        _model, _processor = load_base_model()
         _model = _model.to(_device)
         print("  [Model] Ready!")
         return True

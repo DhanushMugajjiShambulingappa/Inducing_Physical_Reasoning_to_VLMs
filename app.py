@@ -813,8 +813,8 @@ def ask():
 
         # Step 1b: Baseline — Groq answers with image description + question, no KG
         if image_description:
-            baseline_system = "You are a physical world reasoning assistant. Answer questions about physical objects based on what you can see. Be concise but explain your reasoning in 2-3 sentences."
-            baseline_user = f"Image shows: {image_description}\n\nQuestion: {question}"
+            baseline_system = "You are a physical world reasoning assistant. Answer questions about physical objects based only on what you can see in the image. Give a single sentence answer with no physical reasoning or explanation — just state what happens."
+            baseline_user = f"Image shows: {image_description}\n\nQuestion: {question}\n\nAnswer in one sentence only:"
             baseline_output = groq_inference(baseline_system, baseline_user)
 
         # Step 2: Visual grounding — PaliGemma describes the image

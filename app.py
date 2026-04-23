@@ -88,6 +88,39 @@ def run_model_inference(prompt, image_b64):
         print(f"  [Model] Inference error: {e}")
         return None
 
+def describe_image(image_b64):
+    """Use PaliGemma to describe what physical objects are in the image."""
+    if _model is None or not image_b64:
+        return None
+    try:
+        prompt = "Describe the physical objects in this image. List their materials and properties."
+        description = run_model_inference(prompt, image_b64)
+        return description
+    except Exception as e:
+        print(f"  [Model] Caption error: {e}")
+        return None
+
+def extract_objects_from_description(description):
+    """Extract physical object keywords from image description."""
+    if not description:
+        return []
+    import re
+    # Common physical objects/materials
+    physical_terms = [
+        "rubber", "glass", "metal", "wood", "plastic", "copper", "iron", "steel",
+        "stone", "rock", "water", "ice", "fire", "cloth", "fabric", "paper",
+        "ball", "wire", "rope", "spring", "magnet", "mirror", "lens", "shadow",
+        "foam", "concrete", "ceramic", "leather", "silicon", "aluminum", "gold",
+        "silver", "carbon", "sand", "soil", "brick", "clay", "wax", "gel",
+        "liquid", "solid", "gas", "crystal", "powder", "foam", "sponge"
+    ]
+    found = []
+    desc_lower = description.lower()
+    for term in physical_terms:
+        if term in desc_lower and term not in found:
+            found.append(term)
+    return found
+
 # ── HTML TEMPLATE ─────────────────────────────────────────────────────────────
 
 HTML = """<!DOCTYPE html>
@@ -445,7 +478,13 @@ HTML = """<!DOCTYPE html>
         <div class="stat"><div class="num" id="statRules">0</div><div class="lbl">physics rules</div></div>
       </div>
 
-      <div class="section-title">Objects detected from question</div>
+      <div class="section-title">Visual Grounding — Objects detected from image</div>
+      <div class="objects-row" id="imageObjectsRow"></div>
+      <div id="imageDescWrap" style="margin-bottom:0.8rem;display:none;">
+        <div style="font-size:0.8rem;color:#8A9BB0;margin-bottom:0.3rem;">PaliGemma image description:</div>
+        <div id="imageDesc" style="font-size:0.85rem;color:#D6E0EA;background:#0D1B2A;padding:0.6rem 0.8rem;border-radius:6px;border-left:3px solid #1DB8A3;"></div>
+      </div>
+      <div class="section-title" style="margin-top:0.5rem;">Objects from question text</div>
       <div class="objects-row" id="objectsRow"></div>
 
       <div class="section-title">Retrieved physical knowledge (from ConceptNet 5.7)</div>
@@ -582,18 +621,38 @@ function renderResults(data) {
   document.getElementById('statFacts').textContent = data.facts.length;
   document.getElementById('statRules').textContent = data.rules.length;
 
-  // Objects
+  // Image objects (from visual grounding)
+  const imgObjRow = document.getElementById('imageObjectsRow');
+  imgObjRow.innerHTML = '';
+  if (data.image_objects && data.image_objects.length > 0) {
+    data.image_objects.forEach(o => {
+      const chip = document.createElement('span');
+      chip.className = 'obj-chip';
+      chip.style.borderColor = '#1DB8A3';
+      chip.textContent = o;
+      imgObjRow.appendChild(chip);
+    });
+    if (data.image_description) {
+      document.getElementById('imageDesc').textContent = data.image_description;
+      document.getElementById('imageDescWrap').style.display = 'block';
+    }
+  } else {
+    imgObjRow.innerHTML = '<span class="obj-chip">Upload an image to ground objects visually</span>';
+    document.getElementById('imageDescWrap').style.display = 'none';
+  }
+
+  // Question text objects
   const objRow = document.getElementById('objectsRow');
   objRow.innerHTML = '';
-  if (data.objects.length === 0) {
-    objRow.innerHTML = '<span class="obj-chip">No physical objects detected</span>';
-  } else {
-    data.objects.forEach(o => {
+  if (data.original_objects && data.original_objects.length > 0) {
+    data.original_objects.forEach(o => {
       const chip = document.createElement('span');
-      chip.className = 'obj-chip' + (data.expanded_objects.includes(o) && !data.original_objects.includes(o) ? ' expanded' : '');
+      chip.className = 'obj-chip';
       chip.textContent = o;
       objRow.appendChild(chip);
     });
+  } else {
+    objRow.innerHTML = '<span class="obj-chip">No physical objects detected</span>';
   }
 
   // Facts
@@ -704,55 +763,6 @@ def ask():
         return jsonify({"error": "No question provided"}), 400
 
     try:
-        # Step 1: Extract objects
-        original_objects = extract_objects_from_question(question)
-
-        # Step 2: Expand objects
-        expanded = []
-        for obj in original_objects:
-            expanded.append(obj)
-            expanded.extend(OBJECT_EXPANSIONS.get(obj, []))
-        seen = set()
-        expanded_objects = [o for o in expanded if not (o in seen or seen.add(o))]
-
-        # Step 3: Build KG and get facts
-        if expanded_objects:
-            from src.knowledge_graph import build_physical_kg, get_facts_for_object
-            kg = build_physical_kg(expanded_objects, depth=1)
-            all_facts = []
-            for obj in expanded_objects:
-                facts = get_facts_for_object(obj, kg)
-                all_facts.extend(facts[:5])
-        else:
-            all_facts = []
-
-        # Step 4: Denoise + filter
-        all_facts = remove_noisy_facts(all_facts)
-        relevant_facts = filter_relevant_facts(all_facts, question)
-
-        # Step 5: Get physics rules
-        rules = get_physics_rules(original_objects)
-
-        # Step 6: Detect task type
-        q_lower = question.lower()
-        if any(w in q_lower for w in ["property", "material", "made", "texture", "hardest"]):
-            task_type = "physical object properties"
-        elif any(w in q_lower for w in ["shadow", "reflect", "light", "optic"]):
-            task_type = "optical and lighting phenomena"
-        elif any(w in q_lower for w in ["fall", "bounce", "move", "force", "speed", "drop", "magnet"]):
-            task_type = "physical dynamics and motion"
-        elif any(w in q_lower for w in ["where", "position", "between", "next to", "float", "sink"]):
-            task_type = "spatial and physical scene understanding"
-        else:
-            task_type = "physical world reasoning"
-
-        # Step 7: Build full prompt
-        prompt = build_augmented_prompt(
-            question=question,
-            choices={},
-            objects=None,
-        )
-
         # Clean up facts for display
         def clean_fact(f):
             f = (f
@@ -767,38 +777,107 @@ def ask():
             )
             return f.split("(confidence")[0].strip()
 
-        # Step 8: Run baseline + KG inference side by side
+        # Step 1: Baseline — model answers with image + question only, no KG
         baseline_output = None
-        kg_output = None
-
+        image_description = None
         if _model is not None and image_b64:
-            # Baseline — simple VQA style, no KG
-            baseline_prompt = f"{question}\nAnswer:"
+            baseline_prompt = f"Question: {question}\nGive a detailed answer explaining the physical reasoning:"
             baseline_output = run_model_inference(baseline_prompt, image_b64)
 
-            # KG augmented — inject facts in simple format
+        # Step 2: Visual grounding — PaliGemma describes the image
+        # Extract objects from BOTH image description AND question text
+        image_objects = []
+        if _model is not None and image_b64:
+            image_description = describe_image(image_b64)
+            if image_description:
+                image_objects = extract_objects_from_description(image_description)
+                print(f"  [Visual] Image description: {image_description[:100]}")
+                print(f"  [Visual] Objects from image: {image_objects}")
+
+        # Step 3: Also extract objects from question text as fallback
+        question_objects = extract_objects_from_question(question)
+
+        # Merge: image objects take priority, question objects fill gaps
+        all_detected = image_objects.copy()
+        for obj in question_objects:
+            if obj not in all_detected:
+                all_detected.append(obj)
+
+        original_objects = all_detected if all_detected else question_objects
+
+        # Step 4: Expand objects
+        expanded = []
+        for obj in original_objects:
+            expanded.append(obj)
+            expanded.extend(OBJECT_EXPANSIONS.get(obj, []))
+        seen = set()
+        expanded_objects = [o for o in expanded if not (o in seen or seen.add(o))]
+
+        # Step 5: Build KG from visually grounded objects
+        if expanded_objects:
+            from src.knowledge_graph import build_physical_kg, get_facts_for_object
+            kg = build_physical_kg(expanded_objects, depth=1)
+            all_facts = []
+            for obj in expanded_objects:
+                facts = get_facts_for_object(obj, kg)
+                all_facts.extend(facts[:5])
+        else:
+            all_facts = []
+
+        # Step 6: Denoise + filter facts
+        all_facts = remove_noisy_facts(all_facts)
+        relevant_facts = filter_relevant_facts(all_facts, question)
+
+        # Step 7: Get physics rules
+        rules = get_physics_rules(original_objects)
+
+        # Step 8: Detect task type
+        q_lower = question.lower()
+        if any(w in q_lower for w in ["property", "material", "made", "texture", "hardest"]):
+            task_type = "physical object properties"
+        elif any(w in q_lower for w in ["shadow", "reflect", "light", "optic"]):
+            task_type = "optical and lighting phenomena"
+        elif any(w in q_lower for w in ["fall", "bounce", "move", "force", "speed", "drop", "magnet"]):
+            task_type = "physical dynamics and motion"
+        elif any(w in q_lower for w in ["where", "position", "between", "next to", "float", "sink"]):
+            task_type = "spatial and physical scene understanding"
+        else:
+            task_type = "physical world reasoning"
+
+        # Step 9: Build KG-augmented prompt and run inference
+        kg_output = None
+        if _model is not None and image_b64:
             if relevant_facts:
                 facts_str = "\n".join([f"- {clean_fact(f)}" for f in relevant_facts[:5]])
                 rules_str = "\n".join([f"- {r}" for r in rules[:2]])
-                kg_prompt = f"Physical facts:\n{facts_str}\n"
+                kg_prompt = f"Physical facts about objects in this image:\n{facts_str}\n"
                 if rules_str:
-                    kg_prompt += f"Rules:\n{rules_str}\n"
-                kg_prompt += f"\n{question}\nAnswer:"
+                    kg_prompt += f"Physics rules:\n{rules_str}\n"
+                kg_prompt += f"\nQuestion: {question}\nUsing the physical facts above, give a detailed explanation:"
             else:
-                kg_prompt = f"{question}\nAnswer:"
+                kg_prompt = f"Question: {question}\nGive a detailed answer explaining the physical reasoning:"
             kg_output = run_model_inference(kg_prompt, image_b64)
 
+        # Step 10: Build display prompt
+        prompt = build_augmented_prompt(
+            question=question,
+            choices={},
+            objects=None,
+        )
+
         return jsonify({
-            "task_type":        task_type,
-            "original_objects": original_objects,
-            "expanded_objects": expanded_objects,
-            "objects":          expanded_objects,
-            "facts":            [clean_fact(f) for f in relevant_facts],
-            "rules":            rules,
-            "prompt":           prompt,
-            "model_available":  _model is not None,
-            "baseline_output":  baseline_output,
-            "kg_output":        kg_output,
+            "task_type":          task_type,
+            "original_objects":   original_objects,
+            "expanded_objects":   expanded_objects,
+            "objects":            expanded_objects,
+            "image_description":  image_description,
+            "image_objects":      image_objects,
+            "facts":              [clean_fact(f) for f in relevant_facts],
+            "rules":              rules,
+            "prompt":             prompt,
+            "model_available":    _model is not None,
+            "baseline_output":    baseline_output,
+            "kg_output":          kg_output,
         })
 
     except Exception as e:

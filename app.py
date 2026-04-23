@@ -776,12 +776,21 @@ def ask():
         kg_output = None
 
         if _model is not None and image_b64:
-            # Baseline prompt — no KG facts
+            # Baseline — simple VQA style, no KG
             baseline_prompt = f"{question}\nAnswer:"
             baseline_output = run_model_inference(baseline_prompt, image_b64)
 
-            # KG augmented prompt — with facts
-            kg_output = run_model_inference(prompt, image_b64)
+            # KG augmented — inject facts in simple format
+            if relevant_facts:
+                facts_str = "\n".join([f"- {clean_fact(f)}" for f in relevant_facts[:5]])
+                rules_str = "\n".join([f"- {r}" for r in rules[:2]])
+                kg_prompt = f"Physical facts:\n{facts_str}\n"
+                if rules_str:
+                    kg_prompt += f"Rules:\n{rules_str}\n"
+                kg_prompt += f"\n{question}\nAnswer:"
+            else:
+                kg_prompt = f"{question}\nAnswer:"
+            kg_output = run_model_inference(kg_prompt, image_b64)
 
         return jsonify({
             "task_type":        task_type,

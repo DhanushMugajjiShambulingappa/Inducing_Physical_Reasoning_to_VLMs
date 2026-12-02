@@ -1,6 +1,6 @@
 # CSE 579 — Knowledge-Augmented VLM for Physical World Reasoning
 
-Fine-tuning **PaliGemma-3B** with **LoRA** on physical world reasoning, augmented with **ConceptNet** knowledge graph facts injected at prompt time.
+Improving **PaliGemma-3B** on physical world reasoning by injecting **ConceptNet** knowledge graph facts and physics rules into the prompt at inference time. A LoRA fine-tuning attempt is included, but it failed (see Results), so the shipped approach is retrieval.
 
 **Input:** Image + free-form physical world question
 **Output:** Side-by-side comparison — baseline answer vs KG-augmented answer
@@ -39,6 +39,7 @@ Evaluated on ScienceQA physics-only val set (121 examples):
 | KG augmented (zero-shot) | 31.4% (38/121) | ConceptNet facts injected |
 | Delta | **+3.3%** | Consistent improvement across physics categories |
 | LoRA fine-tuned | 2.35% | Memorized output template — not usable |
+| KG augmented, random facts (control) | 24.8% | Irrelevant facts hurt, so the gain comes from relevant retrieval |
 
 ### Key Findings
 
